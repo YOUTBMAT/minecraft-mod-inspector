@@ -73,22 +73,6 @@ export const KNOWN_MOD_CONFLICTS: KnownModConflictRule[] = [
     reason:
       "JourneyMap and Xaero's Minimap both hook world rendering and keybinds for a minimap; running both is redundant and can cause keybind conflicts or duplicate waypoint rendering.",
   },
-  {
-    id: "fabric-loader-with-forge-only-mods",
-    modA: ["fabric-api"],
-    modB: ["forge"],
-    severity: "critical",
-    reason:
-      "A Forge-only mod cannot run on the Fabric loader (and vice versa) — this indicates a loader mismatch in the pack, which will fail to launch rather than degrade gracefully.",
-  },
-  {
-    id: "double-optimization-suite",
-    modA: ["lithium"],
-    modB: ["hyperium", "phosphor"],
-    severity: "warning",
-    reason:
-      "Lithium already includes the optimizations that older standalone mods like Phosphor/Hyperium provide; running both is redundant and has occasionally caused double-patched behavior on shared mixins.",
-  },
 ];
 
 const MOD_INFO_SEPARATOR = "|";
@@ -100,7 +84,10 @@ interface MatchableMod {
 }
 
 function normalizeAlias(value: string): string {
-  return value.toLowerCase().replace(/[\s_]+/g, "-").trim();
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 function buildMatchTokens(mod: MatchableMod): string[] {
@@ -186,7 +173,7 @@ function isForgifiedFabricApiBridgePair(
   const firstTokens = buildMatchTokens(first);
   const secondTokens = buildMatchTokens(second);
   const isBridge = (mod: MatchableMod, tokens: string[]) =>
-    mod.id === "882495" || tokens.includes("forgified-fabric-api") || tokens.includes("ffapi");
+    mod.id === "889079" || tokens.includes("forgified-fabric-api") || tokens.includes("ffapi");
   return isBridge(first, firstTokens) || isBridge(second, secondTokens);
 }
 

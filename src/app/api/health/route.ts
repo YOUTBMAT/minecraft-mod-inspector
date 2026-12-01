@@ -5,12 +5,17 @@ export async function GET(request: Request) {
   const body: Record<string, unknown> = {
     status: "ok",
     service: "minecraft-mod-inspector",
-    // Nunca expõe o valor da chave: só se ela existe e se tem o formato esperado.
     curseforgeKey: getCurseForgeKeyState(),
   };
 
-  // /api/health?check=curseforge -> testa a API do CurseForge de verdade.
   if (new URL(request.url).searchParams.get("check") === "curseforge") {
+    const secret = process.env.HEALTH_TOKEN;
+    const authorized = secret
+      ? request.headers.get("authorization") === `Bearer ${secret}`
+      : process.env.NODE_ENV !== "production";
+    if (!authorized) {
+      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
+    }
     body.curseforgeApi = await probeCurseForgeApi();
   }
 

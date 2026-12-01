@@ -74,7 +74,7 @@ async function matchOnModrinth(
   const candidateChecks = await Promise.all(
     results.map(async (result) => {
       const update = await checkModrinthUpdate(result.projectId, gameVersion, loader);
-      if (!update?.latestFile) {
+      if (update.kind !== "ok" || !update.latestFile) {
         return null;
       }
       const candidate: PortCandidate = {

@@ -1,5 +1,6 @@
 export interface CurseForgeManifest {
   name: string;
+  author?: string;
   version: string;
   minecraft: {
     version: string;
@@ -16,6 +17,8 @@ export interface CurseForgeManifest {
 }
 
 export interface ModrinthIndex {
+  formatVersion?: number;
+  game?: "minecraft";
   name: string;
   versionId: string;
   dependencies: {
@@ -29,6 +32,10 @@ export interface ModrinthIndex {
     path: string;
     downloads: string[];
     fileSize?: number;
+    env?: {
+      client?: "required" | "optional" | "unsupported";
+      server?: "required" | "optional" | "unsupported";
+    };
     hashes?: {
       sha1?: string;
       sha512?: string;
@@ -49,11 +56,14 @@ export interface UnifiedModpack {
   gameVersion: string;
   loader: "fabric" | "forge" | "neoforge" | "quilt";
   loaderVersion: string;
+  author?: string;
+  version?: string;
   mods: Array<{
     id: string;
     fileId?: string | number;
     name?: string;
     version?: string;
+    sourceFile?: ModrinthIndex["files"][number];
   }>;
 }
 
@@ -114,6 +124,7 @@ export interface CrashAnalysisResult {
   suspectedMod?: string;
   details: string;
   recommendation: string;
+  others?: CrashAnalysisResult[];
 }
 
 export type ConflictSeverity = "warning" | "critical";

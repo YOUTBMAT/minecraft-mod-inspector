@@ -5,7 +5,7 @@ import { extractVersionFromFileName } from "@/lib/modpack/version-comparator";
 const CURSEFORGE_MINECRAFT_GAME_ID = 432;
 const CURSEFORGE_MOD_CLASS_ID = 6;
 const CURSEFORGE_BATCH_SIZE = 50;
-export const FABRIC_BRIDGE_PROJECT_IDS = ["883520", "882495"] as const;
+export const FABRIC_BRIDGE_PROJECT_IDS = ["890127", "889079"] as const;
 export const FABRIC_BRIDGE_PROJECT_SLUGS = {
   "sinytra-connector": "Sinytra Connector",
   "forgified-fabric-api": "Forgified Fabric API",
@@ -16,6 +16,53 @@ const CURSEFORGE_LOADER_TYPES: Record<string, number> = {
   quilt: 5,
   neoforge: 6,
 };
+
+const CURSEFORGE_MAX_CONCURRENT_REQUESTS = 6;
+const CURSEFORGE_MAX_RETRIES = 3;
+let curseForgeActiveRequests = 0;
+const curseForgeWaiting: Array<() => void> = [];
+
+async function acquireCurseForgeSlot(): Promise<void> {
+  if (curseForgeActiveRequests < CURSEFORGE_MAX_CONCURRENT_REQUESTS) {
+    curseForgeActiveRequests += 1;
+    return;
+  }
+  await new Promise<void>((resolve) => curseForgeWaiting.push(resolve));
+}
+
+function releaseCurseForgeSlot(): void {
+  const next = curseForgeWaiting.shift();
+  if (next) next();
+  else curseForgeActiveRequests -= 1;
+}
+
+async function curseforgeFetch(url: URL | string, init: RequestInit = {}): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    await acquireCurseForgeSlot();
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        ...init,
+        signal: init.signal ?? AbortSignal.timeout(15_000),
+      });
+    } finally {
+      releaseCurseForgeSlot();
+    }
+
+    if (response.status !== 429 && response.status < 500) {
+      return response;
+    }
+    if (attempt >= CURSEFORGE_MAX_RETRIES) {
+      throw new Error(`Falha HTTP persistente da CurseForge: ${response.status}`);
+    }
+
+    const retryAfter = Number(response.headers.get("retry-after"));
+    const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
+      ? Math.min(retryAfter * 1000, 10_000)
+      : 1000 * (attempt + 1);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+}
 
 interface CurseForgeFile {
   id: number;
@@ -94,8 +141,32 @@ export interface CurseForgeResolvedMod {
   }>;
 }
 
-const resolvedModsCache = new Map<string, Promise<Map<string, CurseForgeResolvedMod>>>();
-const modLoaderVersionCache = new Map<string, Promise<string | undefined>>();
+const CACHE_TTL_MS = 15 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 500;
+const resolvedModsCache = new Map<string, { expiresAt: number; value: Promise<Map<string, CurseForgeResolvedMod>> }>();
+const modLoaderVersionCache = new Map<string, { expiresAt: number; value: Promise<string | undefined> }>();
+
+function shortHash(value: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function cacheSet<T>(
+  cache: Map<string, { expiresAt: number; value: T }>,
+  key: string,
+  value: T,
+): void {
+  while (cache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value as string | undefined;
+    if (!oldestKey) break;
+    cache.delete(oldestKey);
+  }
+  cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value });
+}
 
 export function resolveRecommendedModLoaderVersion(
   gameVersion: string,
@@ -103,12 +174,16 @@ export function resolveRecommendedModLoaderVersion(
 ): Promise<string | undefined> {
   const cacheKey = `${gameVersion}|${loader.toLowerCase()}`;
   const cached = modLoaderVersionCache.get(cacheKey);
-  if (cached) {
-    return cached;
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
   }
+  modLoaderVersionCache.delete(cacheKey);
 
-  const request = fetchRecommendedModLoaderVersion(gameVersion, loader);
-  modLoaderVersionCache.set(cacheKey, request);
+  const request = fetchRecommendedModLoaderVersion(gameVersion, loader).then((value) => {
+    if (!value) modLoaderVersionCache.delete(cacheKey);
+    return value;
+  });
+  cacheSet(modLoaderVersionCache, cacheKey, request);
   return request;
 }
 
@@ -117,18 +192,27 @@ export function resolveCurseForgeMods(
   gameVersion: string,
   loader: string,
 ): Promise<Map<string, CurseForgeResolvedMod>> {
-  const cacheKey = JSON.stringify([
-    mods.map((mod) => [mod.id, mod.fileId]),
-    gameVersion,
-    loader.toLowerCase(),
-  ]);
+  const ids = [...mods]
+    .map((mod) => `${mod.id}:${mod.fileId ?? ""}`)
+    .sort();
+  const cacheKey = shortHash(`${ids.join(",")}|${gameVersion}|${loader.toLowerCase()}`);
   const cached = resolvedModsCache.get(cacheKey);
-  if (cached) {
-    return cached;
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
   }
+  resolvedModsCache.delete(cacheKey);
 
-  const request = fetchResolvedMods(mods, gameVersion, loader);
-  resolvedModsCache.set(cacheKey, request);
+  const request = fetchResolvedMods(mods, gameVersion, loader).then((result) => {
+    if (
+      Array.from(result.values()).some(
+        (mod) => mod.displayName.startsWith("Mod ") || mod.latestVersion === "Não identificada",
+      )
+    ) {
+      resolvedModsCache.delete(cacheKey);
+    }
+    return result;
+  });
+  cacheSet(resolvedModsCache, cacheKey, request);
   return request;
 }
 
@@ -189,7 +273,7 @@ async function fetchResolvedMods(
   const apiKey = process.env.CURSEFORGE_API_KEY;
 
   if (!apiKey) {
-    console.log(
+    console.warn(
       "[CurseForge] CURSEFORGE_API_KEY não está definida; a análise usará dados de fallback.",
     );
     return fallback;
@@ -284,7 +368,7 @@ async function fetchBatch(
   }
 
   try {
-    const response = await fetch(CURSEFORGE_API_URL, {
+    const response = await curseforgeFetch(CURSEFORGE_API_URL, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -296,7 +380,7 @@ async function fetchBatch(
     });
 
     if (!response.ok) {
-      console.log(
+      console.warn(
         `[CurseForge] POST /v1/mods falhou com HTTP ${response.status}.`,
       );
       return new Map();
@@ -305,7 +389,7 @@ async function fetchBatch(
     const body = (await response.json()) as CurseForgeApiResponse;
     return new Map((body.data ?? []).map((mod) => [mod.id, mod]));
   } catch (error) {
-    console.log(
+    console.warn(
       "[CurseForge] Falha ao consultar POST /v1/mods:",
       error instanceof Error ? error.message : error,
     );
@@ -323,7 +407,7 @@ async function fetchFileBatch(
   }
 
   try {
-    const response = await fetch(`${CURSEFORGE_API_URL}/files`, {
+    const response = await curseforgeFetch(`${CURSEFORGE_API_URL}/files`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -336,7 +420,7 @@ async function fetchFileBatch(
     });
 
     if (!response.ok) {
-      console.log(
+      console.warn(
         `[CurseForge] POST /v1/mods/files falhou com HTTP ${response.status}.`,
       );
       return new Map();
@@ -345,7 +429,7 @@ async function fetchFileBatch(
     const body = (await response.json()) as CurseForgeFileResponse;
     return new Map((body.data ?? []).map((file) => [file.id, file]));
   } catch (error) {
-    console.log(
+    console.warn(
       "[CurseForge] Falha ao consultar POST /v1/mods/files:",
       error instanceof Error ? error.message : error,
     );
@@ -405,10 +489,10 @@ function formatResolvedMod(
   const compatible = pickCompatibleFile(mod, gameVersion, loader);
   const latestFileId = compatible?.fileId ?? installedFileId;
   const installedVersion = knownInstalledFile
-    ? extractVersionFromFileName(formatFile(knownInstalledFile, installedFileId))
+    ? extractVersionFromFileName(formatFile(knownInstalledFile, installedFileId), gameVersion)
     : "Não identificada";
   const latestVersion = compatible
-    ? extractVersionFromFileName(compatible.fileName)
+    ? extractVersionFromFileName(compatible.fileName, gameVersion)
     : "Não identificada";
   const supportsFabric = hasProjectLoaderSupport(mod, "fabric") ||
     hasFileLoaderSupport(knownInstalledFile, "fabric");
@@ -482,7 +566,7 @@ async function fetchRecommendedModLoaderVersion(
   try {
     const url = new URL(CURSEFORGE_MODLOADER_URL);
     url.searchParams.set("gameVersion", gameVersion);
-    const response = await fetch(url, { headers: { "x-api-key": apiKey } });
+    const response = await curseforgeFetch(url, { headers: { "x-api-key": apiKey } });
     if (!response.ok) {
       return undefined;
     }
@@ -508,7 +592,7 @@ async function fetchProjectBySlug(
     url.searchParams.set("classId", String(CURSEFORGE_MOD_CLASS_ID));
     url.searchParams.set("searchFilter", slug);
     url.searchParams.set("pageSize", "10");
-    const response = await fetch(url, { headers: { "x-api-key": apiKey } });
+    const response = await curseforgeFetch(url, { headers: { "x-api-key": apiKey } });
     if (!response.ok) {
       return undefined;
     }
@@ -580,7 +664,7 @@ export async function searchCurseForgeMods(
       String(getCurseForgeLoaderType(loader)),
     );
 
-    const response = await fetch(url, {
+    const response = await curseforgeFetch(url, {
       headers: { "x-api-key": apiKey },
     });
 
@@ -767,7 +851,7 @@ async function fetchProjectFiles(
     url.searchParams.set("gameVersion", gameVersion);
     url.searchParams.set("pageSize", "50");
     url.searchParams.set("index", "0");
-    const response = await fetch(url, {
+    const response = await curseforgeFetch(url, {
       headers: { "x-api-key": apiKey },
     });
     if (!response.ok) {
@@ -777,7 +861,7 @@ async function fetchProjectFiles(
     const body = (await response.json()) as CurseForgeFileResponse;
     return body.data ?? [];
   } catch (error) {
-    console.log(
+    console.warn(
       `[CurseForge] Falha ao consultar arquivos do mod ${modId}:`,
       error instanceof Error ? error.message : error,
     );
@@ -790,7 +874,7 @@ async function fetchProjectNameById(
   apiKey: string,
 ): Promise<string | undefined> {
   try {
-    const response = await fetch(`${CURSEFORGE_API_URL}/${projectId}`, {
+    const response = await curseforgeFetch(`${CURSEFORGE_API_URL}/${projectId}`, {
       headers: { "x-api-key": apiKey },
     });
     if (!response.ok) {

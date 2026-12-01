@@ -18,39 +18,21 @@ const JAVA_CLASS_VERSIONS: Record<string, string> = {
 };
 
 export function parseCrashReport(logContent: string): CrashAnalysisResult {
-  const javaMismatch = detectJavaVersionMismatch(logContent);
-  if (javaMismatch) {
-    return javaMismatch;
-  }
+  const detected = [
+    detectJavaVersionMismatch(logContent),
+    detectOutOfMemory(logContent),
+    detectMissingDependency(logContent),
+    detectDuplicateModId(logContent),
+    detectMixinConflict(logContent),
+    detectIncompatibleMods(logContent),
+    detectCorruptedModFile(logContent),
+  ].filter((result): result is CrashAnalysisResult => result !== null);
 
-  const outOfMemory = detectOutOfMemory(logContent);
-  if (outOfMemory) {
-    return outOfMemory;
-  }
-
-  const missingDependency = detectMissingDependency(logContent);
-  if (missingDependency) {
-    return missingDependency;
-  }
-
-  const duplicateModId = detectDuplicateModId(logContent);
-  if (duplicateModId) {
-    return duplicateModId;
-  }
-
-  const mixinConflict = detectMixinConflict(logContent);
-  if (mixinConflict) {
-    return mixinConflict;
-  }
-
-  const incompatibleMods = detectIncompatibleMods(logContent);
-  if (incompatibleMods) {
-    return incompatibleMods;
-  }
-
-  const corruptedModFile = detectCorruptedModFile(logContent);
-  if (corruptedModFile) {
-    return corruptedModFile;
+  if (detected.length > 0) {
+    const [primary, ...others] = detected;
+    return others.length > 0
+      ? { ...primary, others }
+      : primary;
   }
 
   return {
@@ -248,7 +230,7 @@ function detectMissingDependency(
 
 function detectMixinConflict(logContent: string): CrashAnalysisResult | null {
   const mixinErrorMatch = logContent.match(
-    /(?:MixinTransformationError|CriticalInjectionError)[\s\S]*/i,
+    /(?:MixinTransformationError|CriticalInjectionError|MixinApplyError).*$/im,
   );
 
   if (!mixinErrorMatch) {

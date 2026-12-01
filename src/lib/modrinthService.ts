@@ -24,7 +24,8 @@ interface ModrinthVersionResponse {
   files: ModrinthVersionFile[];
 }
 
-interface UpdateCheckResult {
+interface UpdateCheckResultOk {
+  kind: "ok";
   latestVersionId: string;
   latestVersionNumber: string;
   releaseDate: string;
@@ -36,13 +37,18 @@ interface UpdateCheckResult {
   latestFile?: LatestFileInfo;
 }
 
+export type UpdateCheckResult =
+  | UpdateCheckResultOk
+  | { kind: "not_found" }
+  | { kind: "error" };
+
 const MODRINTH_API_URL = "https://api.modrinth.com/v2/project";
 const MODRINTH_USER_AGENT =
-  "MinecraftModInspector/1.0.0 (suporte@modinspector.local)";
-const updateCheckCache = new Map<
-  string,
-  Promise<UpdateCheckResult | null>
->();
+  "MinecraftModInspector/1.0.0 (github.com/YOUTBMAT/minecraft-mod-inspector)";
+const CACHE_TTL_MS = 15 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 500;
+const updateCheckCache = new Map<string, { expiresAt: number; value: Promise<UpdateCheckResult> }>();
+const projectMetaCache = new Map<string, { expiresAt: number; value: Promise<Map<string, ModrinthProjectMeta>> }>();
 
 // A Modrinth limita ~300 req/min por IP. Sem controle de concorrência, um pack
 // grande dispara centenas de requests ao mesmo tempo e as respostas 429 eram
@@ -80,6 +86,7 @@ async function modrinthFetch(url: URL, init?: RequestInit): Promise<Response> {
     try {
       response = await fetch(url, {
         ...init,
+        signal: init?.signal ?? AbortSignal.timeout(15_000),
         headers: { "User-Agent": MODRINTH_USER_AGENT, ...init?.headers },
       });
     } finally {
@@ -105,12 +112,13 @@ export async function checkModrinthUpdate(
   projectIdOrSlug: string,
   gameVersion: string,
   loader: string,
-): Promise<UpdateCheckResult | null> {
+): Promise<UpdateCheckResult> {
   const cacheKey = [projectIdOrSlug, gameVersion, loader.toLowerCase()].join("|");
   const cachedResult = updateCheckCache.get(cacheKey);
-  if (cachedResult) {
-    return cachedResult;
+  if (cachedResult && cachedResult.expiresAt > Date.now()) {
+    return cachedResult.value;
   }
+  updateCheckCache.delete(cacheKey);
 
   const request = fetchModrinthUpdate(projectIdOrSlug, gameVersion, loader)
     .catch((error: unknown) => {
@@ -118,9 +126,9 @@ export async function checkModrinthUpdate(
       // "colado" até o processo reiniciar.
       updateCheckCache.delete(cacheKey);
       console.warn(`[Modrinth] Falha ao consultar ${projectIdOrSlug}:`, error);
-      return null;
+      return { kind: "error" } as const;
     });
-  updateCheckCache.set(cacheKey, request);
+  cacheSet(updateCheckCache, cacheKey, request);
   return request;
 }
 
@@ -128,7 +136,7 @@ async function fetchModrinthUpdate(
   projectIdOrSlug: string,
   gameVersion: string,
   loader: string,
-): Promise<UpdateCheckResult | null> {
+): Promise<UpdateCheckResult> {
   const url = new URL(
     `${MODRINTH_API_URL}/${encodeURIComponent(projectIdOrSlug)}/version`,
   );
@@ -139,7 +147,7 @@ async function fetchModrinthUpdate(
     const response = await modrinthFetch(url);
 
     if (response.status === 404) {
-      return null;
+      return { kind: "not_found" };
     }
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
@@ -152,12 +160,13 @@ async function fetchModrinthUpdate(
       ?? versions[0];
 
     if (!latestVersion) {
-      return null;
+      return { kind: "not_found" };
     }
 
     return {
+      kind: "ok",
       latestVersionId: latestVersion.id,
-      latestVersionNumber: extractVersionFromFileName(latestVersion.version_number),
+      latestVersionNumber: extractVersionFromFileName(latestVersion.version_number, gameVersion),
       releaseDate: latestVersion.date_published,
       dependencies: {
         required: filterDependencies(latestVersion.dependencies, "required"),
@@ -211,23 +220,45 @@ interface ModrinthProjectResponse {
   title: string;
 }
 
-const projectMetaCache = new Map<
-  string,
-  Promise<Map<string, ModrinthProjectMeta>>
->();
+function shortHash(value: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function cacheSet<T>(
+  cache: Map<string, { expiresAt: number; value: T }>,
+  key: string,
+  value: T,
+): void {
+  while (cache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value as string | undefined;
+    if (!oldestKey) break;
+    cache.delete(oldestKey);
+  }
+  cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value });
+}
 
 export function resolveModrinthProjectMeta(
   projectIds: string[],
 ): Promise<Map<string, ModrinthProjectMeta>> {
   const uniqueIds = Array.from(new Set(projectIds)).sort();
-  const cacheKey = uniqueIds.join(",");
+  const cacheKey = shortHash(uniqueIds.join("|"));
   const cached = projectMetaCache.get(cacheKey);
-  if (cached) {
-    return cached;
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
   }
+  projectMetaCache.delete(cacheKey);
 
-  const request = fetchProjectMeta(uniqueIds);
-  projectMetaCache.set(cacheKey, request);
+  const request = fetchProjectMeta(uniqueIds).catch((error) => {
+    projectMetaCache.delete(cacheKey);
+    console.warn("[Modrinth] Falha ao resolver metadados de projetos:", error);
+    return new Map<string, ModrinthProjectMeta>();
+  });
+  cacheSet(projectMetaCache, cacheKey, request);
   return request;
 }
 
@@ -293,25 +324,21 @@ async function fetchProjectMeta(
 
   // Em lotes: com centenas de ids a URL estourava o limite de tamanho.
   for (const batch of chunkArray(projectIds, BULK_CHUNK_SIZE)) {
-    try {
-      const url = new URL("https://api.modrinth.com/v2/projects");
-      url.searchParams.set("ids", JSON.stringify(batch));
+    const url = new URL("https://api.modrinth.com/v2/projects");
+    url.searchParams.set("ids", JSON.stringify(batch));
 
-      const response = await modrinthFetch(url);
-      if (!response.ok) {
-        continue;
-      }
+    const response = await modrinthFetch(url);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
 
-      const projects = (await response.json()) as ModrinthProjectResponse[];
-      for (const project of projects) {
-        result.set(project.id, {
-          id: project.id,
-          slug: project.slug,
-          title: project.title,
-        });
-      }
-    } catch (error) {
-      console.warn("[Modrinth] Falha ao resolver metadados de projetos:", error);
+    const projects = (await response.json()) as ModrinthProjectResponse[];
+    for (const project of projects) {
+      result.set(project.id, {
+        id: project.id,
+        slug: project.slug,
+        title: project.title,
+      });
     }
   }
 

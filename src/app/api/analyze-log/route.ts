@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { parseCrashReport } from "@/lib/crashLogParser";
-import { analyzeCrashLog } from "@/lib/modpack/crash-analyzer";
 
 export async function POST(request: Request) {
   try {
@@ -38,13 +37,6 @@ export async function POST(request: Request) {
         { error: "O conteúdo do log não pode estar vazio." },
         { status: 400 },
       );
-    }
-
-    if (contentType.includes("application/json")) {
-      // Não "aprender" incompatibilidades a partir do log enviado: a base é
-      // global no processo, então qualquer requisição podia marcar mods
-      // arbitrários como incompatíveis para todos os usuários.
-      return NextResponse.json(analyzeCrashLog(logContent), { status: 200 });
     }
 
     return NextResponse.json(parseCrashReport(logContent), { status: 200 });

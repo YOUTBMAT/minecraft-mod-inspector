@@ -1,4 +1,3 @@
-import JSZip from "jszip";
 import type {
   CurseForgeManifest,
   ModrinthIndex,
@@ -7,55 +6,6 @@ import type {
 
 const loaderNames = ["fabric", "forge", "neoforge", "quilt"] as const;
 type ModpackLoader = (typeof loaderNames)[number];
-
-export async function parseModpackFile(
-  fileBuffer: Buffer | ArrayBuffer,
-): Promise<UnifiedModpack> {
-  try {
-    const archive = await JSZip.loadAsync(fileBuffer);
-    const modrinthEntry = findArchiveEntry(archive, "modrinth.index.json");
-
-    if (modrinthEntry) {
-      const index = JSON.parse(await modrinthEntry.async("text")) as ModrinthIndex;
-      return parseModpackManifest(index);
-    }
-
-    const curseForgeEntry = findArchiveEntry(archive, "manifest.json");
-    if (curseForgeEntry) {
-      const manifest = JSON.parse(
-        await curseForgeEntry.async("text"),
-      ) as CurseForgeManifest;
-      return parseModpackManifest(manifest);
-    }
-
-    throw new Error(
-      "O arquivo ZIP enviado não contém um manifesto válido do Modrinth ou CurseForge.",
-    );
-  } catch (zipError) {
-    if (
-      zipError instanceof Error &&
-      zipError.message ===
-        "O arquivo ZIP enviado não contém um manifesto válido do Modrinth ou CurseForge."
-    ) {
-      throw zipError;
-    }
-
-    try {
-      const json = JSON.parse(decodeBuffer(fileBuffer)) as unknown;
-      return parseModpackManifest(json);
-    } catch {
-      throw new Error(
-        "Não foi possível ler o arquivo. Envie um modpack ZIP/MRPACK ou um manifesto JSON válido.",
-        { cause: zipError },
-      );
-    }
-
-    throw new Error(
-      "Formato de modpack não reconhecido. Esperado CurseForge ou Modrinth.",
-      { cause: zipError },
-    );
-  }
-}
 
 export function parseModpackManifest(value: unknown): UnifiedModpack {
   if (isModrinthIndex(value)) {
@@ -87,6 +37,8 @@ export function normalizeCurseForge(
   return {
     format: "curseforge",
     name: manifest.name,
+    author: manifest.author,
+    version: manifest.version,
     gameVersion: manifest.minecraft.version,
     loader,
     loaderVersion: version,
@@ -109,6 +61,7 @@ export function normalizeModrinth(index: ModrinthIndex): UnifiedModpack {
     return {
       id: extractModrinthProjectId(file.downloads, file.path),
       ...(versionId ? { fileId: versionId } : {}),
+      sourceFile: { ...file },
     };
   });
 
@@ -120,20 +73,6 @@ export function normalizeModrinth(index: ModrinthIndex): UnifiedModpack {
     loaderVersion: loaderEntry.version,
     mods,
   };
-}
-
-function findArchiveEntry(
-  archive: JSZip,
-  fileName: string,
-): JSZip.JSZipObject | undefined {
-  return Object.values(archive.files).find(
-    (entry) => entry.name === fileName || entry.name.endsWith(`/${fileName}`),
-  );
-}
-
-function decodeBuffer(fileBuffer: Buffer | ArrayBuffer): string {
-  const bytes = fileBuffer instanceof ArrayBuffer ? fileBuffer : new Uint8Array(fileBuffer);
-  return new TextDecoder().decode(bytes);
 }
 
 function parseLoaderIdentifier(identifier: string): {
