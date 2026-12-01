@@ -687,13 +687,83 @@ export async function searchCurseForgeMods(
   }
 }
 
+const FALLBACK_VERSION_LABEL = "Não identificada";
+
+/** true quando o mod veio do modo de contingência (a API do CurseForge não respondeu para ele). */
+export function isUnresolvedCurseForgeMod(mod: CurseForgeResolvedMod): boolean {
+  return mod.installedVersion === FALLBACK_VERSION_LABEL &&
+    mod.displayName === `Mod ${mod.projectId}`;
+}
+
+export interface CurseForgeProbeResult {
+  ok: boolean;
+  /** Código HTTP devolvido pela API (ausente se nem conectou). */
+  status?: number;
+  /** Cabeçalho `server` da resposta (ex.: "cloudflare" indica bloqueio na borda). */
+  server?: string;
+  contentType?: string;
+  /** Início do corpo da resposta, para distinguir JSON de erro de uma página de bloqueio. */
+  bodySnippet?: string;
+  error?: string;
+}
+
+/**
+ * Faz uma chamada mínima e barata (GET /v1/games/432) para descobrir por que a
+ * API não está respondendo. Nunca inclui a chave no resultado.
+ */
+export async function probeCurseForgeApi(): Promise<CurseForgeProbeResult> {
+  const apiKey = process.env.CURSEFORGE_API_KEY?.trim();
+  if (!apiKey) {
+    return { ok: false, error: "CURSEFORGE_API_KEY não definida" };
+  }
+
+  try {
+    const response = await fetch(
+      `https://api.curseforge.com/v1/games/${CURSEFORGE_MINECRAFT_GAME_ID}`,
+      {
+        headers: { "x-api-key": apiKey, Accept: "application/json" },
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    const text = await response.text().catch(() => "");
+    return {
+      ok: response.ok,
+      status: response.status,
+      server: response.headers.get("server") ?? undefined,
+      contentType: response.headers.get("content-type") ?? undefined,
+      bodySnippet: text.replace(/\s+/g, " ").slice(0, 200),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export type CurseForgeKeyState = "missing" | "malformed" | "present";
+
+/**
+ * Estado da chave sem expor o valor. Chaves do CurseForge são hashes bcrypt
+ * ("$2a$10$..." com 60 caracteres). Em arquivos .env o Next expande `$...` como
+ * variável e descarta a chave, a menos que cada `$` seja escapado com `\$`
+ * (aspas não ajudam). Na Vercel a chave é lida sem expansão.
+ */
+export function getCurseForgeKeyState(): CurseForgeKeyState {
+  const key = process.env.CURSEFORGE_API_KEY?.trim();
+  if (!key) {
+    return "missing";
+  }
+  return key.startsWith("$2a$") && key.length === 60 ? "present" : "malformed";
+}
+
 function createFallbackMod(projectId: string, fileId: string): CurseForgeResolvedMod {
   return {
     projectId,
     fileId,
     displayName: `Mod ${projectId}`,
-    installedVersion: "Não identificada",
-    latestVersion: "Não identificada",
+    installedVersion: FALLBACK_VERSION_LABEL,
+    latestVersion: FALLBACK_VERSION_LABEL,
     latestFileId: fileId,
     updateAvailable: false,
     loaderCompatible: true,

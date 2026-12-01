@@ -3,6 +3,9 @@ import type { InstalledMod } from "@/types";
 import { analyzeModpack } from "@/lib/dependencyResolver";
 import { parseModpackManifest } from "@/lib/modpackParser";
 import {
+  getCurseForgeKeyState,
+  isUnresolvedCurseForgeMod,
+  probeCurseForgeApi,
   FABRIC_BRIDGE_PROJECT_IDS,
   FABRIC_BRIDGE_PROJECT_SLUGS,
   resolveCurseForgeMods,
@@ -230,9 +233,12 @@ export async function POST(request: Request) {
     const unknownModCount = Array.from(reports.values()).filter(
       (report) => report.status === "UNKNOWN",
     ).length;
-    const warnings = unknownModCount > 0
+    const unknownModWarnings = unknownModCount > 0
       ? [`${unknownModCount} mod${unknownModCount === 1 ? "" : "s"} não pôde ser verificado.`]
       : [];
+
+    const curseForgeWarnings = await buildCurseForgeWarnings(packInfo.format, curseForgeMods);
+    const warnings = [...unknownModWarnings, ...curseForgeWarnings];
 
     return NextResponse.json(
       {
@@ -257,6 +263,64 @@ export async function POST(request: Request) {
       { status: 500 },
     );
   }
+}
+
+/**
+ * Sem isto, uma chave ausente/inválida fazia o app mostrar "Mod 123 / Não
+ * identificada" para tudo, sem nenhuma explicação.
+ */
+async function buildCurseForgeWarnings(
+  format: string,
+  curseForgeMods: Map<string, Parameters<typeof isUnresolvedCurseForgeMod>[0]> | undefined,
+): Promise<string[]> {
+  if (format !== "curseforge" || !curseForgeMods || curseForgeMods.size === 0) {
+    return [];
+  }
+
+  const mods = Array.from(curseForgeMods.values());
+  const unresolved = mods.filter(isUnresolvedCurseForgeMod).length;
+  if (unresolved === 0) {
+    return [];
+  }
+
+  const keyState = getCurseForgeKeyState();
+  if (keyState === "missing") {
+    return [
+      "A variável CURSEFORGE_API_KEY não está definida no servidor, por isso nomes, versões e atualizações dos mods do CurseForge não puderam ser consultados. Se você a colocou no .env.local, cada $ da chave precisa ser escapado como \\$ (sem isso o Next descarta a chave inteira); depois reinicie o servidor.",
+    ];
+  }
+
+  let keyHint = keyState === "malformed"
+    ? " A chave configurada parece incompleta (o esperado são 60 caracteres começando com $2a$). Em arquivos .env, escape cada $ como \\$."
+    : "";
+
+  if (keyState === "present" && unresolved === mods.length) {
+    // Pergunta à própria API o motivo, em vez de adivinhar.
+    keyHint = describeProbe(await probeCurseForgeApi());
+  }
+
+  return [
+    unresolved === mods.length
+      ? `Nenhum dos ${mods.length} mods pôde ser consultado na API do CurseForge.${keyHint}`
+      : `${unresolved} de ${mods.length} mods não puderam ser consultados na API do CurseForge; eles aparecem como "Desconhecido / Manual".`,
+  ];
+}
+
+function describeProbe(probe: Awaited<ReturnType<typeof probeCurseForgeApi>>): string {
+  if (probe.status === undefined) {
+    return ` Não foi possível conectar à API do CurseForge (${probe.error ?? "erro de rede"}).`;
+  }
+  if (probe.ok) {
+    return ` A API respondeu normalmente (HTTP ${probe.status}) num teste simples, então o problema está em outra chamada; veja os logs do servidor (procure por "[CurseForge]").`;
+  }
+  const edge = probe.server?.toLowerCase().includes("cloudflare") ? " (bloqueio na borda do Cloudflare)" : "";
+  if (probe.status === 401 || probe.status === 403) {
+    return ` A API do CurseForge respondeu HTTP ${probe.status}${edge}: a chave foi recusada ou a requisição foi bloqueada. Gere uma chave nova em console.curseforge.com e/ou abra /api/health?check=curseforge para ver os detalhes.`;
+  }
+  if (probe.status === 429) {
+    return " A API do CurseForge respondeu HTTP 429: limite de requisições atingido. Tente novamente em alguns minutos.";
+  }
+  return ` A API do CurseForge respondeu HTTP ${probe.status}${edge}. Abra /api/health?check=curseforge para ver os detalhes.`;
 }
 
 function maxVersion(...versions: Array<string | undefined>): string {
