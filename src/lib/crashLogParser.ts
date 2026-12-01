@@ -248,7 +248,7 @@ function detectMissingDependency(
 
 function detectMixinConflict(logContent: string): CrashAnalysisResult | null {
   const mixinErrorMatch = logContent.match(
-    /(?:MixinTransformationError|CriticalInjectionError)[\s\S]*/i,
+    /(?:MixinTransformationError|CriticalInjectionError|MixinApplyError).*$/im,
   );
 
   if (!mixinErrorMatch) {
