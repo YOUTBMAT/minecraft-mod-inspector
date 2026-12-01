@@ -17,18 +17,42 @@ import {
 import { extractVersionFromFileName } from "@/lib/modpack/version-comparator";
 import { detectKnownConflicts } from "@/lib/modConflicts";
 
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
   try {
     const contentType = request.headers.get("content-type") ?? "";
     if (!contentType.includes("application/json")) {
       return NextResponse.json(
         { error: "Envie apenas o JSON do manifesto em application/json." },
-        { status: 415 },
+        { status: 400 },
       );
     }
 
-    const manifest = (await request.json()) as unknown;
-    const packInfo = parseModpackManifest(manifest);
+    let manifest: unknown;
+    try {
+      manifest = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: "O corpo da requisição não contém um JSON válido." },
+        { status: 400 },
+      );
+    }
+
+    let packInfo;
+    try {
+      packInfo = parseModpackManifest(manifest);
+    } catch (error) {
+      return NextResponse.json(
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "Manifesto de modpack não reconhecido.",
+        },
+        { status: 400 },
+      );
+    }
     const gameVersion = packInfo.gameVersion;
     const loader = packInfo.loader;
     const recommendedLoaderVersion = await resolveRecommendedModLoaderVersion(
@@ -36,7 +60,7 @@ export async function POST(request: Request) {
       loader,
     );
     const loaderVersion = loader === "neoforge"
-      ? maxVersion(packInfo.loaderVersion, recommendedLoaderVersion, "21.1.248")
+      ? maxVersion(packInfo.loaderVersion, recommendedLoaderVersion)
       : packInfo.loaderVersion;
     const curseForgeMods = packInfo.format === "curseforge"
       ? await resolveCurseForgeMods(packInfo.mods, gameVersion, loader)
@@ -63,7 +87,7 @@ export async function POST(request: Request) {
           ...(cfMod?.displayName ? { name: cfMod.displayName } : {}),
           ...(cfMod?.installedVersion ? { version: cfMod.installedVersion } : {}),
           ...(mrTitle ? { name: mrTitle } : {}),
-          ...(mrVersion ? { version: extractVersionFromFileName(mrVersion) } : {}),
+          ...(mrVersion ? { version: extractVersionFromFileName(mrVersion, gameVersion) } : {}),
         };
       }),
     };
@@ -73,7 +97,7 @@ export async function POST(request: Request) {
         id: mod.id,
         currentVersion: curseForgeMods?.get(mod.id)?.installedVersion
           ?? (installedVersion
-            ? extractVersionFromFileName(installedVersion.versionNumber)
+            ? extractVersionFromFileName(installedVersion.versionNumber, gameVersion)
             : packInfo.format === "modrinth" || mod.fileId === undefined
               ? "unknown"
               : String(mod.fileId)),
@@ -111,10 +135,7 @@ export async function POST(request: Request) {
           loader,
         )
       : undefined;
-    const exportPackInfo = {
-      ...enrichedPackInfo,
-      mods: [
-        ...enrichedPackInfo.mods,
+    const addedDependencies = [
         ...(curseForgeMods
           ? Array.from(curseForgeMods.values()).flatMap((resolvedMod) => {
               if (packInfo.mods.some((mod) => mod.id === resolvedMod.projectId)) {
@@ -148,7 +169,10 @@ export async function POST(request: Request) {
           : []),
       ].filter(
         (mod, index, mods) => mods.findIndex((candidate) => candidate.id === mod.id) === index,
-      ),
+      );
+    const exportPackInfo = {
+      ...enrichedPackInfo,
+      mods: enrichedPackInfo.mods,
     };
 
     const conflicts = detectKnownConflicts(
@@ -203,13 +227,21 @@ export async function POST(request: Request) {
           : mod;
       }),
     };
+    const unknownModCount = Array.from(reports.values()).filter(
+      (report) => report.status === "UNKNOWN",
+    ).length;
+    const warnings = unknownModCount > 0
+      ? [`${unknownModCount} mod${unknownModCount === 1 ? "" : "s"} não pôde ser verificado.`]
+      : [];
 
     return NextResponse.json(
       {
         packInfo: namedPackInfo,
+        addedDependencies,
         reports: Object.fromEntries(reports),
         conflicts,
         modNames: Object.fromEntries(modNames),
+        warnings,
       },
       { status: 200 },
     );
@@ -220,7 +252,7 @@ export async function POST(request: Request) {
     });
     return NextResponse.json(
       {
-        error: error instanceof Error ? error.message : "Falha ao analisar o modpack.",
+        error: "Falha inesperada ao analisar o modpack.",
       },
       { status: 500 },
     );

@@ -87,6 +87,8 @@ export function normalizeCurseForge(
   return {
     format: "curseforge",
     name: manifest.name,
+    author: manifest.author,
+    version: manifest.version,
     gameVersion: manifest.minecraft.version,
     loader,
     loaderVersion: version,
@@ -109,6 +111,7 @@ export function normalizeModrinth(index: ModrinthIndex): UnifiedModpack {
     return {
       id: extractModrinthProjectId(file.downloads, file.path),
       ...(versionId ? { fileId: versionId } : {}),
+      sourceFile: { ...file },
     };
   });
 
@@ -126,9 +129,9 @@ function findArchiveEntry(
   archive: JSZip,
   fileName: string,
 ): JSZip.JSZipObject | undefined {
-  return Object.values(archive.files).find(
-    (entry) => entry.name === fileName || entry.name.endsWith(`/${fileName}`),
-  );
+  const root = archive.files[fileName];
+  if (root) return root;
+  return Object.values(archive.files).find((entry) => entry.name.endsWith(`/${fileName}`));
 }
 
 function decodeBuffer(fileBuffer: Buffer | ArrayBuffer): string {

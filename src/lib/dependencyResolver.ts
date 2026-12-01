@@ -9,7 +9,7 @@ import {
   type CurseForgeResolvedMod,
 } from "@/lib/curseforgeService";
 
-const FORGIFIED_FABRIC_API_ID = "882495";
+const FORGIFIED_FABRIC_API_ID = "889079";
 
 type ModrinthUpdate = Awaited<ReturnType<typeof checkModrinthUpdate>>;
 
@@ -84,9 +84,9 @@ export async function analyzeModpack(
       if (
         loader.toLowerCase() === "neoforge" &&
         isContinuityMod(resolvedMod.displayName, resolvedMod.projectId) &&
-        !report.requiredNewMods.includes("883520")
+        !report.requiredNewMods.includes("890127")
       ) {
-        report.requiredNewMods.push("883520");
+        report.requiredNewMods.push("890127");
         report.recommendations.push(
           "Sinytra Connector será incluído no manifesto para satisfazer a dependência do Continuity.",
         );
@@ -103,7 +103,15 @@ export async function analyzeModpack(
         modrinthUpdates.set(installedMod.id, update);
 
         const report = reports.get(installedMod.id);
-        if (!report || !update) {
+        if (!report || update.kind !== "ok") {
+          if (report) {
+            report.status = "UNKNOWN";
+            report.recommendations.push(
+              update.kind === "not_found"
+                ? "Não encontrado no Modrinth"
+                : "Falha ao consultar o Modrinth; tente novamente",
+            );
+          }
           return;
         }
 
@@ -311,7 +319,10 @@ function toModrinthRequirements(
   rootId: string,
   path: string[] = [rootId],
 ): DependencyRequirement[] {
-  return (update?.dependencies.required ?? []).map((dependency) => ({
+  if (!update || update.kind !== "ok") {
+    return [];
+  }
+  return (update.dependencies.required ?? []).map((dependency) => ({
     targetId: dependency.project_id,
     constraint: dependency.version_id || undefined,
     path,
@@ -411,7 +422,7 @@ function requiresCascade(
   }
 
   if (!requirement.constraint) {
-    return true;
+    return false;
   }
 
   const installedDependency = curseForgeMods?.get(requirement.targetId);
@@ -466,7 +477,10 @@ function addIncompatibleConflicts(
   reports: Map<string, ModAnalysisReport>,
   conflictingModIds: Set<string>,
 ) {
-  for (const dependency of update?.dependencies.incompatible ?? []) {
+  if (update.kind !== "ok") {
+    return;
+  }
+  for (const dependency of update.dependencies.incompatible) {
     if (!installedMap.has(dependency.project_id)) {
       continue;
     }
@@ -496,7 +510,7 @@ function addIncompatibleConflicts(
  */
 function isModrinthUpdateAvailable(
   installedMod: InstalledMod,
-  update: NonNullable<ModrinthUpdate>,
+  update: Extract<NonNullable<ModrinthUpdate>, { kind: "ok" }>,
 ): boolean {
   if (!installedMod.versionId) {
     return false; // versão instalada desconhecida: não dá para afirmar que há update
