@@ -59,6 +59,7 @@ nvm use 22
 
 3. **Configurar a CurseForge (opcional):**
    Defina `CURSEFORGE_API_KEY` no ambiente do servidor para resolver nomes e versões através da API oficial. Sem a chave, a aplicação continua a funcionar com identificadores formatados como fallback.
+   `GITHUB_TOKEN` é opcional para aumentar o limite das pesquisas de relatos no GitHub. `HEALTH_TOKEN` protege o endpoint `/api/health?check=curseforge` em produção.
 
 4. **Iniciar o servidor de desenvolvimento:**
    ```bash
@@ -107,6 +108,8 @@ minecraft-mod-inspector/
 ├── src/
 │   ├── app/                # Rotas do Next.js App Router e API handlers
 │   │   ├── api/            # Endpoints (/api/analyze-pack, /api/analyze-log, /api/port-modpack)
+│   │   │   ├── health/     # Estado básico e verificação protegida da CurseForge
+│   │   │   └── search-community-reports/ # Relatos da comunidade
 │   │   ├── globals.css     # Estilos globais do Tailwind CSS
 │   │   └── page.tsx        # Página principal com os componentes
 │   ├── components/         # Componentes React da interface
@@ -116,6 +119,7 @@ minecraft-mod-inspector/
 │   │   ├── crashLogParser.ts  # Parser Regex para logs de erro
 │   │   ├── dependencyResolver.ts # Algoritmo BFS para dependências
 │   │   ├── modConflicts.ts       # Lista selecionada de conflitos conhecidos entre mods
+│   │   ├── modpack/              # Parser de versões, busca comunitária e utilidades de modpacks
 │   │   ├── portMatcher.ts        # Correspondência heurística CurseForge <-> Modrinth
 │   │   ├── modpackExporter.ts    # Gerador do manifesto atualizado
 │   │   ├── modpackParser.ts      # Leitor de ficheiros ZIP/MRPACK
@@ -129,6 +133,18 @@ minecraft-mod-inspector/
 ├── next.config.ts
 └── tsconfig.json
 ```
+
+---
+
+## 🧪 Testes
+
+Execute os testes de regressão com:
+
+```bash
+npm test
+```
+
+Os logs de *crash* são analisados no navegador. O endpoint `/api/analyze-log` continua disponível para integrações externas.
 
 ---
 
