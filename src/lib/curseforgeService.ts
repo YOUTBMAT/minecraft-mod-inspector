@@ -5,7 +5,7 @@ import { extractVersionFromFileName } from "@/lib/modpack/version-comparator";
 const CURSEFORGE_MINECRAFT_GAME_ID = 432;
 const CURSEFORGE_MOD_CLASS_ID = 6;
 const CURSEFORGE_BATCH_SIZE = 50;
-export const FABRIC_BRIDGE_PROJECT_IDS = ["883520", "882495"] as const;
+export const FABRIC_BRIDGE_PROJECT_IDS = ["890127", "889079"] as const;
 export const FABRIC_BRIDGE_PROJECT_SLUGS = {
   "sinytra-connector": "Sinytra Connector",
   "forgified-fabric-api": "Forgified Fabric API",
@@ -94,8 +94,32 @@ export interface CurseForgeResolvedMod {
   }>;
 }
 
-const resolvedModsCache = new Map<string, Promise<Map<string, CurseForgeResolvedMod>>>();
-const modLoaderVersionCache = new Map<string, Promise<string | undefined>>();
+const CACHE_TTL_MS = 15 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 500;
+const resolvedModsCache = new Map<string, { expiresAt: number; value: Promise<Map<string, CurseForgeResolvedMod>> }>();
+const modLoaderVersionCache = new Map<string, { expiresAt: number; value: Promise<string | undefined> }>();
+
+function shortHash(value: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function cacheSet<T>(
+  cache: Map<string, { expiresAt: number; value: T }>,
+  key: string,
+  value: T,
+): void {
+  while (cache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value as string | undefined;
+    if (!oldestKey) break;
+    cache.delete(oldestKey);
+  }
+  cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value });
+}
 
 export function resolveRecommendedModLoaderVersion(
   gameVersion: string,
@@ -103,12 +127,16 @@ export function resolveRecommendedModLoaderVersion(
 ): Promise<string | undefined> {
   const cacheKey = `${gameVersion}|${loader.toLowerCase()}`;
   const cached = modLoaderVersionCache.get(cacheKey);
-  if (cached) {
-    return cached;
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
   }
+  modLoaderVersionCache.delete(cacheKey);
 
-  const request = fetchRecommendedModLoaderVersion(gameVersion, loader);
-  modLoaderVersionCache.set(cacheKey, request);
+  const request = fetchRecommendedModLoaderVersion(gameVersion, loader).then((value) => {
+    if (!value) modLoaderVersionCache.delete(cacheKey);
+    return value;
+  });
+  cacheSet(modLoaderVersionCache, cacheKey, request);
   return request;
 }
 
@@ -117,18 +145,27 @@ export function resolveCurseForgeMods(
   gameVersion: string,
   loader: string,
 ): Promise<Map<string, CurseForgeResolvedMod>> {
-  const cacheKey = JSON.stringify([
-    mods.map((mod) => [mod.id, mod.fileId]),
-    gameVersion,
-    loader.toLowerCase(),
-  ]);
+  const ids = [...mods]
+    .map((mod) => `${mod.id}:${mod.fileId ?? ""}`)
+    .sort();
+  const cacheKey = shortHash(`${ids.join(",")}|${gameVersion}|${loader.toLowerCase()}`);
   const cached = resolvedModsCache.get(cacheKey);
-  if (cached) {
-    return cached;
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
   }
+  resolvedModsCache.delete(cacheKey);
 
-  const request = fetchResolvedMods(mods, gameVersion, loader);
-  resolvedModsCache.set(cacheKey, request);
+  const request = fetchResolvedMods(mods, gameVersion, loader).then((result) => {
+    if (
+      Array.from(result.values()).some(
+        (mod) => mod.displayName.startsWith("Mod ") || mod.latestVersion === "Não identificada",
+      )
+    ) {
+      resolvedModsCache.delete(cacheKey);
+    }
+    return result;
+  });
+  cacheSet(resolvedModsCache, cacheKey, request);
   return request;
 }
 
@@ -405,10 +442,10 @@ function formatResolvedMod(
   const compatible = pickCompatibleFile(mod, gameVersion, loader);
   const latestFileId = compatible?.fileId ?? installedFileId;
   const installedVersion = knownInstalledFile
-    ? extractVersionFromFileName(formatFile(knownInstalledFile, installedFileId))
+    ? extractVersionFromFileName(formatFile(knownInstalledFile, installedFileId), gameVersion)
     : "Não identificada";
   const latestVersion = compatible
-    ? extractVersionFromFileName(compatible.fileName)
+    ? extractVersionFromFileName(compatible.fileName, gameVersion)
     : "Não identificada";
   const supportsFabric = hasProjectLoaderSupport(mod, "fabric") ||
     hasFileLoaderSupport(knownInstalledFile, "fabric");
