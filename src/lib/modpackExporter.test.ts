@@ -52,4 +52,23 @@ describe("modpackExporter", () => {
     const exported = await JSZip.loadAsync(await blob.arrayBuffer());
     expect(await exported.file("overrides/config/example.txt")?.async("text")).toBe("teste");
   });
+
+  it("mantém o loader NeoForge correto no export CurseForge", async () => {
+    const cfPack = {
+      format: "curseforge" as const,
+      name: "Neo",
+      author: "Autor Original",
+      version: "2.0",
+      gameVersion: "1.20.4",
+      loader: "neoforge" as const,
+      loaderVersion: "20.4.237",
+      mods: [],
+    };
+    const blob = await exportUpdatedModpack(cfPack, new Map());
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    const manifest = JSON.parse(await zip.file("manifest.json")!.async("text"));
+    expect(manifest.author).toBe("Autor Original");
+    expect(manifest.version).toBe("2.0");
+    expect(manifest.minecraft.modLoaders[0].id).toBe("neoforge-20.4.237");
+  });
 });

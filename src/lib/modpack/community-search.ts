@@ -10,6 +10,8 @@ export interface CommunitySearchResult {
   modId: string;
   queryUsed: string;
   reports: CommunityReport[];
+  degraded?: boolean;
+  upstreamErrors?: string[];
 }
 
 interface GitHubIssueItem {
@@ -39,12 +41,13 @@ export async function searchCommunityReports(
   const searchTerms = [cleanModName, version, "crash"].filter(Boolean).join(" ");
   const githubReports: CommunityReport[] = [];
   const redditReports: CommunityReport[] = [];
+  const upstreamErrors: string[] = [];
 
   // Em paralelo: antes eram duas requisições sequenciais e a versão do jogo
   // estava fixa em 1.21.1, ignorando o pack do usuário.
   await Promise.all([
-    searchGitHub(cleanModName, version, githubReports),
-    searchReddit(cleanModName, version, redditReports),
+    searchGitHub(cleanModName, version, errorSnippet, githubReports, upstreamErrors),
+    searchReddit(cleanModName, version, errorSnippet, redditReports, upstreamErrors),
   ]);
 
   return {
@@ -52,17 +55,21 @@ export async function searchCommunityReports(
     // Reflete o que foi realmente pesquisado (errorSnippet nunca entrava na busca).
     queryUsed: searchTerms,
     reports: [...githubReports, ...redditReports],
+    degraded: upstreamErrors.length > 0,
+    ...(upstreamErrors.length > 0 ? { upstreamErrors } : {}),
   };
 }
 
 async function searchGitHub(
   modName: string,
   gameVersion: string,
+  errorSnippet: string | undefined,
   reports: CommunityReport[],
+  upstreamErrors: string[],
 ): Promise<void> {
   try {
     const githubQuery = encodeURIComponent(
-      `${modName} ${gameVersion} in:title,body label:bug,crash`.replace(/\s+/g, " "),
+      `${modName} ${gameVersion} ${errorSnippet ?? ""} in:title,body label:bug,crash`.replace(/\s+/g, " "),
     );
     const response = await fetch(
       `https://api.github.com/search/issues?q=${githubQuery}&per_page=4`,
@@ -70,12 +77,16 @@ async function searchGitHub(
         headers: {
           "User-Agent": USER_AGENT,
           Accept: "application/vnd.github.v3+json",
+          ...(process.env.GITHUB_TOKEN
+            ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` }
+            : {}),
         },
         next: { revalidate: 3600 },
       },
     );
 
     if (!response.ok) {
+      upstreamErrors.push(`GitHub retornou HTTP ${response.status}`);
       return;
     }
 
@@ -110,17 +121,20 @@ async function searchGitHub(
     }
   } catch (error) {
     console.error(`[CommunitySearch] Erro ao consultar GitHub para ${modName}:`, error);
+    upstreamErrors.push("GitHub indisponível");
   }
 }
 
 async function searchReddit(
   modName: string,
   gameVersion: string,
+  errorSnippet: string | undefined,
   reports: CommunityReport[],
+  upstreamErrors: string[],
 ): Promise<void> {
   try {
     const redditQuery = encodeURIComponent(
-      `${modName} ${gameVersion} crash OR issue`.replace(/\s+/g, " "),
+      `${modName} ${gameVersion} ${errorSnippet ?? ""} crash OR issue`.replace(/\s+/g, " "),
     );
     const response = await fetch(
       `https://www.reddit.com/search.json?q=${redditQuery}&limit=3&sort=relevance`,
@@ -131,6 +145,7 @@ async function searchReddit(
     );
 
     if (!response.ok) {
+      upstreamErrors.push(`Reddit retornou HTTP ${response.status}`);
       return;
     }
 
@@ -156,6 +171,7 @@ async function searchReddit(
     }
   } catch (error) {
     console.error(`[CommunitySearch] Erro ao consultar Reddit para ${modName}:`, error);
+    upstreamErrors.push("Reddit indisponível");
   }
 }
 

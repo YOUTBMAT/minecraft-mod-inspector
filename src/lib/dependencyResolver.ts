@@ -73,7 +73,6 @@ export async function analyzeModpack(
       }
 
       const requirements = toCurseForgeRequirements(
-        installedMod.id,
         resolvedMod,
         installedMod.id,
       );
@@ -132,7 +131,6 @@ export async function analyzeModpack(
           conflictingModIds,
         );
         const requirements = toModrinthRequirements(
-          installedMod.id,
           update,
           installedMod.id,
         );
@@ -143,8 +141,8 @@ export async function analyzeModpack(
     );
   }
 
-  for (const root of roots) {
-    await traverseRoot(
+  await Promise.all(roots.map((root) =>
+    traverseRoot(
       root,
       source,
       installedMap,
@@ -155,8 +153,8 @@ export async function analyzeModpack(
       loader,
       constraints,
       conflictingModIds,
-    );
-  }
+    ),
+  ));
 
   applyGlobalConstraintConflicts(
     constraints,
@@ -189,7 +187,7 @@ async function traverseRoot(
   constraints: Map<string, ConstraintRecord[]>,
   conflictingModIds: Set<string>,
 ): Promise<void> {
-  const queue = [{
+  let queue = [{
     sourceId: root.rootId,
     path: [root.rootId],
     requirements: root.requirements,
@@ -197,71 +195,72 @@ async function traverseRoot(
   const expanded = new Set<string>();
 
   while (queue.length > 0) {
-    const current = queue.shift();
-    if (!current) {
-      continue;
-    }
+    const nextQueue = await Promise.all(queue.map(async (current) => {
+      const nextNodes: Array<{
+        sourceId: string;
+        path: string[];
+        requirements: DependencyRequirement[];
+      }> = [];
 
-    for (const requirement of current.requirements) {
-      if (
-        source === "curseforge" &&
-        shouldIgnoreIncompatibleCurseForgeDependency(
-          requirement,
+      await Promise.all(current.requirements.map(async (requirement) => {
+        if (
+          source === "curseforge" &&
+          shouldIgnoreIncompatibleCurseForgeDependency(requirement, curseForgeMods)
+        ) {
+          return;
+        }
+
+        const records = constraints.get(requirement.targetId) ?? [];
+        records.push({ ...requirement, sourceId: current.sourceId });
+        constraints.set(requirement.targetId, records);
+
+        const report = reports.get(root.rootId);
+        if (report && !installedMap.has(requirement.targetId)) {
+          report.requiredNewMods.push(requirement.targetId);
+        } else if (
+          report &&
+          requirement.targetId !== root.rootId &&
+          requiresCascade(requirement, installedMap, curseForgeMods)
+        ) {
+          report.cascadingUpdates.push(requirement.targetId);
+        }
+
+        if (current.path.includes(requirement.targetId)) {
+          addCycleConflict(
+            report,
+            [...current.path, requirement.targetId],
+            reports,
+            conflictingModIds,
+          );
+          return;
+        }
+
+        if (expanded.has(requirement.targetId)) {
+          return;
+        }
+
+        expanded.add(requirement.targetId);
+        const nestedRequirements = await getRequirements(
+          requirement.targetId,
+          source,
           curseForgeMods,
-        )
-      ) {
-        continue;
-      }
-
-      const records = constraints.get(requirement.targetId) ?? [];
-      records.push({ ...requirement, sourceId: current.sourceId });
-      constraints.set(requirement.targetId, records);
-
-      const report = reports.get(root.rootId);
-      if (report && !installedMap.has(requirement.targetId)) {
-        report.requiredNewMods.push(requirement.targetId);
-      } else if (
-        report &&
-        requirement.targetId !== root.rootId &&
-        requiresCascade(requirement, installedMap, curseForgeMods)
-      ) {
-        report.cascadingUpdates.push(requirement.targetId);
-      }
-
-      if (current.path.includes(requirement.targetId)) {
-        addCycleConflict(
-          report,
+          modrinthUpdates,
+          gameVersion,
+          loader,
+          root.rootId,
           [...current.path, requirement.targetId],
-          reports,
-          conflictingModIds,
         );
-        continue;
-      }
-
-      if (expanded.has(requirement.targetId)) {
-        continue;
-      }
-
-      expanded.add(requirement.targetId);
-      const nestedRequirements = await getRequirements(
-        requirement.targetId,
-        source,
-        curseForgeMods,
-        modrinthUpdates,
-        gameVersion,
-        loader,
-        root.rootId,
-        [...current.path, requirement.targetId],
-      );
-
-      if (nestedRequirements.length > 0) {
-        queue.push({
-          sourceId: requirement.targetId,
-          path: [...current.path, requirement.targetId],
-          requirements: nestedRequirements,
-        });
-      }
-    }
+        if (nestedRequirements.length > 0) {
+          nextNodes.push({
+            sourceId: requirement.targetId,
+            path: [...current.path, requirement.targetId],
+            requirements: nestedRequirements,
+          });
+        }
+      }));
+      return nextNodes;
+    }));
+    queue = nextQueue.flat();
   }
 }
 
@@ -277,7 +276,6 @@ async function getRequirements(
 ): Promise<DependencyRequirement[]> {
   if (source === "curseforge") {
     return toCurseForgeRequirements(
-      modId,
       curseForgeMods?.get(modId),
       rootId,
       path,
@@ -292,7 +290,6 @@ async function getRequirements(
   }
 
   return toModrinthRequirements(
-    modId,
     modrinthUpdates.get(modId),
     rootId,
     path,
@@ -300,7 +297,6 @@ async function getRequirements(
 }
 
 function toCurseForgeRequirements(
-  sourceId: string,
   mod: CurseForgeResolvedMod | undefined,
   rootId: string,
   path: string[] = [rootId],
@@ -314,7 +310,6 @@ function toCurseForgeRequirements(
 }
 
 function toModrinthRequirements(
-  sourceId: string,
   update: ModrinthUpdate | undefined,
   rootId: string,
   path: string[] = [rootId],

@@ -19,4 +19,13 @@ describe("parseCrashReport", () => {
   it("detecta arquivo ZIP corrompido", () => {
     expect(parseCrashReport("java.util.zip.ZipException: invalid CEN header bad.jar").type).toBe("CORRUPTED_MOD_FILE");
   });
+
+  it("retorna causas adicionais quando várias falhas aparecem", () => {
+    const log =
+      "java.lang.OutOfMemoryError: Java heap space\n" +
+      "Mod 'sample' (sample) requires version 2.0 or later of mod 'lib' (lib), which is missing!";
+    const result = parseCrashReport(log);
+    expect(result.type).toBe("OUT_OF_MEMORY");
+    expect(result.others?.some((other) => other.type === "MISSING_DEPENDENCY")).toBe(true);
+  });
 });

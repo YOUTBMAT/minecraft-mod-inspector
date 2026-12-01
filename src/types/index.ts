@@ -124,6 +124,7 @@ export interface CrashAnalysisResult {
   suspectedMod?: string;
   details: string;
   recommendation: string;
+  others?: CrashAnalysisResult[];
 }
 
 export type ConflictSeverity = "warning" | "critical";
